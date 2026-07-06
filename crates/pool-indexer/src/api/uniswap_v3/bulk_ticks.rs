@@ -43,14 +43,18 @@ pub async fn get_ticks_bulk(
     State(state): State<Arc<AppState>>,
     Query(BulkTicksQuery { pool_ids }): Query<BulkTicksQuery>,
 ) -> Result<Response, ApiError> {
-    let (block, ticks) = tokio::join!(
-        latest_indexed_block(&state),
-        db::get_ticks_for_pools(&state.db, &pool_ids.0),
-    );
+    // `block_number` is read first so the envelope is never *newer* than the
+    // tick data (the indexer can advance between the two reads, never regress) —
+    // the same invariant the by-ids endpoint documents. Reading the two
+    // concurrently (e.g. `tokio::join!`) would break it: the tick query can
+    // snapshot before an indexer commit while the block query reads the
+    // checkpoint after it, yielding a block newer than the returned ticks.
+    let block = latest_indexed_block(&state).await?;
+    let ticks = db::get_ticks_for_pools(&state.db, &pool_ids.0).await?;
 
     Ok(Json(BulkTicksResponse {
-        block_number: block?,
-        pools: group_ticks_by_pool(ticks?),
+        block_number: block,
+        pools: group_ticks_by_pool(ticks),
     })
     .into_response())
 }
